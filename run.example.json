@@ -1,0 +1,43 @@
+{
+  "_about": "Run options of python -m ocr. Copy to run.json (kept out of git: it may name real documents) and edit. Keys starting with _ are comments.",
+
+  "_mode": "ocr = OCR only (text.txt and pictures); ocr+anonymize = OCR, then text_anonymized.txt; anonymize = only text_anonymized.txt again, from the text.txt already in output (no OCR, e.g. after changing the company list)",
+  "mode": "ocr+anonymize",
+
+  "_input_output": "folders; relative paths are taken from the engine's folder",
+  "input": "input",
+  "output": "out",
+  "recursive": true,
+
+  "_files": "which files: glob patterns on the path inside input, case ignored, e.g. [\"CA01/*\"], [\"*.pdf\"], [\"CA02/Code of Conduct.pdf\"]; [] = every file. exclude: files to skip, same patterns",
+  "files": [],
+  "exclude": [],
+
+  "_outputs": "pictures and json to write per file (text.txt is always written): boxes/, overlay/, redacted/ (preview), <file>.json with review/ crops",
+  "outputs": {"boxes": true, "overlay": true, "redacted": true, "json": true},
+
+  "_clean_output": "true: remove earlier results first - all of them, or only those of the selected files when files/exclude narrow the run",
+  "clean_output": true,
+
+  "_dry_run": "true: only list the files that would be read",
+  "dry_run": false,
+
+  "_limits": "max_memory_gb: memory limit per file (null: [limits] of the engine config, 0: none); engine_config: another TOML instead of config/default.toml (null: the default)",
+  "max_memory_gb": null,
+  "engine_config": null,
+
+  "_native_text": "regions = text only from images and diagrams; all = also the PDF's own text outside them (letter body, tables), as 'native text' sections of text.txt - so it is anonymised too",
+  "native_text": "all",
+
+  "_pages": "PDF pages to read, e.g. \"1-3,7,10-\" (10- = from 10 to the end); null = all",
+  "pages": null,
+
+  "_mark_uncertain": "true: words needing review written as \u27e6word\u27e7 in text.txt (and text_anonymized.txt)",
+  "mark_uncertain": false,
+
+  "_skip_unchanged": "true: files read before whose content (SHA-256) and options did not change keep their results and are not read again - e.g. after an interrupted run or a new file in input",
+  "skip_unchanged": false,
+
+  "_redact_with": "redacted/ pictures: read = test preview (every word box black, the text read in red); anonymized = only the words anonymisation replaced are erased and its labels ([FULL NAME], [EMAIL], ...) written in their place (needs mode ocr+anonymize or anonymize)",
+  "redact_with": "anonymized"
+}

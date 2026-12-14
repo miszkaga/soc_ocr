@@ -4,6 +4,8 @@ out/
 # input/: the documents to read; only the empty folder is kept in git
 input/*
 !input/.gitkeep
+# run.json: the user's run options (may name real documents); run.example.json is the template
+run.json
 review/
 eval/reports/*.json
 .venv/

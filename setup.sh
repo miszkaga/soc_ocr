@@ -12,7 +12,8 @@
 #   --eval             also install Chromium for the evaluation tools (eval/), not needed to run
 #   --anonymize        also install spaCy with en_core_web_trf (CPU PyTorch, ~1.5 GB) for
 #                      out/text_anonymized.txt
-# Then:   put files (or folders of files) into input/ and run  .venv/bin/python -m ocr
+# Then:   put files (or folders of files) into input/, set the options in run.json, and run
+#           .venv/bin/python -m ocr
 set -euo pipefail
 cd "$(dirname "$0")"
 
@@ -100,6 +101,14 @@ fi
 if [ "$EVAL" = 1 ]; then
   step "Chromium for the evaluation tools"
   .venv/bin/python -m playwright install chromium
+fi
+
+step "Run options (run.json)"
+if [ -f run.json ]; then
+  echo "run.json exists (kept as it is)"
+else
+  cp run.example.json run.json
+  echo "run.json created from run.example.json: edit it to choose the mode and the files"
 fi
 
 step "Check: the engine reads a test image"

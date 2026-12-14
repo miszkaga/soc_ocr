@@ -69,8 +69,8 @@ def _patterns(cfg: AnonymizeConfig) -> list[tuple[str, str]]:
     return out
 
 
-def anonymize(text: str, cfg: AnonymizeConfig, nlp_parts=None) -> str:
-    """The text with personal and business data replaced by labels."""
+def _model_terms(text: str, cfg: AnonymizeConfig, nlp_parts=None) -> list[tuple[str, str]]:
+    """(term, label) found by spaCy (entities, job titles), longest first."""
     parts = nlp_parts if nlp_parts is not None else _pipeline(cfg.model)
     replacements: list[tuple[str, str]] = []
     if parts is not None and text.strip():
@@ -85,6 +85,49 @@ def anonymize(text: str, cfg: AnonymizeConfig, nlp_parts=None) -> str:
             if len(span.text.strip()) > 3:
                 replacements.append((span.text.strip(), cfg.role_label))
     replacements.sort(key=lambda r: len(r[0]), reverse=True)
+    return replacements
+
+
+def find_terms(text: str, cfg: AnonymizeConfig, nlp_parts=None) -> list[tuple[str, str]]:
+    """Every (term, label) ``anonymize`` replaces in ``text``: spaCy's, then the regular
+    expressions' (found in the text itself)."""
+    terms = _model_terms(text, cfg, nlp_parts)
+    for pattern, label in _patterns(cfg):
+        for m in re.finditer(pattern, text):
+            target = m.group(1).strip() if m.groups() else m.group()
+            if target:
+                terms.append((target, label))
+    return terms
+
+
+def word_spans(lines: list[list[str]], cfg: AnonymizeConfig, nlp_parts=None) -> list[tuple[str, list[tuple[int, int]]]]:
+    """The words anonymisation replaces in a region read as ``lines`` of words: (label, the
+    (line, word) indices of one occurrence). A word belongs to at most one occurrence (longer
+    terms first); a word partly inside a term counts whole."""
+    offsets, pos = [], 0
+    for li, line in enumerate(lines):
+        for wi, w in enumerate(line):
+            offsets.append(((li, wi), pos, pos + len(w)))
+            pos += len(w) + 1
+    text = "\n".join(" ".join(line) for line in lines)
+    terms = find_terms(text, cfg, nlp_parts)
+    terms = sorted(dict.fromkeys(terms), key=lambda t: len(t[0]), reverse=True)
+    taken, out = set(), []
+    for term, label in terms:
+        i = text.find(term)
+        while i >= 0:
+            j = i + len(term)
+            hit = [k for k, a, b in offsets if a < j and b > i and k not in taken]
+            if hit:
+                out.append((label, hit))
+                taken.update(hit)
+            i = text.find(term, i + 1)
+    return out
+
+
+def anonymize(text: str, cfg: AnonymizeConfig, nlp_parts=None) -> str:
+    """The text with personal and business data replaced by labels."""
+    replacements = _model_terms(text, cfg, nlp_parts)
     for term, label in replacements:
         text = text.replace(term, label)
     for pattern, label in _patterns(cfg):

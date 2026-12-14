@@ -1,3 +1,4 @@
+import dataclasses
 import json
 import shutil
 
@@ -177,7 +178,7 @@ def test_a_file_over_the_memory_limit_is_reported_and_the_rest_still_read(tmp_pa
     import ocr.isolate as iso
 
     def fake_limited(fn, args, limit, poll_s):
-        path, rel, file_dir, cfg = args
+        path, rel, file_dir, cfg, opts, preview, layout = args
         if rel == "doc.pdf":
             return "memory", 7 * iso.GB
         return "ok", {"text": f"=== {rel} ===\nread\n\n", "pages": 1, "regions": 1, "words": 1, "review": 0}
@@ -190,6 +191,74 @@ def test_a_file_over_the_memory_limit_is_reported_and_the_rest_still_read(tmp_pa
     assert "memory limit per file: 3.0 GB" in err and "doc.pdf: FAILED out of memory: more than the limit of 3.0 GB" in err
     assert (out / "doc.pdf" / "text.txt").read_text().startswith("=== doc.pdf ===\n(could not be read: out of memory")
     assert (out / "shot.png" / "text.txt").read_text() == "=== shot.png ===\nread\n\n"
+
+
+def _ab_folder(tmp_path):
+    src = tmp_path / "in"
+    for d in ("CA01", "CA02"):
+        (src / d).mkdir(parents=True)
+        for name in ("a.png", "b.png"):
+            Image.new("RGB", (300, 120), "white").save(src / d / name)
+    return src
+
+
+def test_only_the_selected_files_are_read_and_only_their_old_results_replaced(tmp_path):
+    from ocr.runconfig import RunOptions
+
+    src, out = _ab_folder(tmp_path), tmp_path / "out"
+    run(src, out, engine=FakeEngine())
+    (out / "CA02" / "b.png" / "text.txt").write_text("old")
+    run(src, out, engine=FakeEngine(), opts=RunOptions(files=("ca02/*",), exclude=("*/a.png",)))
+    assert (out / "CA02" / "b.png" / "text.txt").read_text().startswith("=== CA02/b.png")  # read again
+    for rel in ("CA01/a.png", "CA01/b.png", "CA02/a.png"):  # not selected: earlier results kept
+        assert (out / rel / "text.txt").exists()
+
+
+def test_outputs_can_be_switched_off_and_mode_ocr_does_not_anonymise(tmp_path):
+    from ocr.runconfig import RunOptions
+
+    src, out = _ab_folder(tmp_path), tmp_path / "out"
+    opts = RunOptions(mode="ocr", outputs={"boxes": False, "overlay": False, "redacted": True, "json": False})
+    assert run(src, out, engine=FakeEngine(), opts=opts) == 0
+    d = out / "CA01" / "a.png"
+    assert sorted(p.name for p in d.iterdir()) == [".ocr_output", "redacted", "text.txt"]
+
+
+def test_mode_anonymize_rewrites_only_the_anonymised_text_from_text_already_read(tmp_path, monkeypatch):
+    import ocr.anonymize as anon
+    from ocr.runconfig import RunOptions
+
+    monkeypatch.setattr(anon, "_pipeline", lambda model: None)
+    src, out = _ab_folder(tmp_path), tmp_path / "out"
+    run(src, out, engine=FakeEngine(), opts=RunOptions(mode="ocr"))
+    (out / "CA01" / "a.png" / "text.txt").write_text("=== CA01/a.png ===\nmail x@y.pl\n")
+    boxes = (out / "CA01" / "a.png" / "boxes" / "a.png").stat().st_mtime_ns
+
+    class NoOcr(FakeEngine):
+        def read(self, img):
+            raise AssertionError("no OCR in mode anonymize")
+
+    assert run(src, out, engine=NoOcr(), opts=RunOptions(mode="anonymize", files=("CA01/*",)), log=open("/dev/null", "w")) == 0
+    assert (out / "CA01" / "a.png" / "text_anonymized.txt").read_text() == "=== CA01/a.png ===\nmail [EMAIL]\n"
+    assert (out / "CA01" / "b.png" / "text_anonymized.txt").exists()
+    assert not (out / "CA02" / "a.png" / "text_anonymized.txt").exists()
+    assert (out / "CA01" / "a.png" / "boxes" / "a.png").stat().st_mtime_ns == boxes
+
+
+def test_main_takes_run_json_and_command_line_options_override_it(tmp_path, monkeypatch, capsys):
+    import ocr.cli as cli
+
+    src = _ab_folder(tmp_path)
+    cfg = tmp_path / "run.json"
+    cfg.write_text(json.dumps({"input": str(src), "output": str(tmp_path / "out"), "files": ["CA01/*"], "dry_run": True}))
+    assert cli.main(["extract", "--config", str(cfg)]) == 0
+    assert capsys.readouterr().out.split("\n")[:2] == ["CA01/a.png", "CA01/b.png"]
+    assert cli.main(["extract", "--config", str(cfg), "--files", "*/b.png"]) == 0
+    assert capsys.readouterr().out.split("\n")[:2] == ["CA01/b.png", "CA02/b.png"]
+    assert not (tmp_path / "out").exists()  # dry run writes nothing
+    cfg.write_text(json.dumps({"mode": "everything"}))
+    assert cli.main(["extract", "--config", str(cfg)]) == 2
+    assert "mode must be one of" in capsys.readouterr().err
 
 
 def test_native_pdf_text_is_taken_and_ocr_repeating_it_dropped(tmp_path):
@@ -230,8 +299,9 @@ def test_without_arguments_the_input_folder_is_read_into_out(tmp_path, monkeypat
     Image.new("RGB", (50, 20), "white").save(tmp_path / "input" / "a.png")
     monkeypatch.setattr(cli, "DEFAULT_INPUT", tmp_path / "input")
     monkeypatch.setattr(cli, "DEFAULT_OUT", tmp_path / "out")
+    monkeypatch.setattr(cli, "DEFAULT_RUN_CONFIG", tmp_path / "run.json")  # none
     calls = []
-    monkeypatch.setattr(cli, "run", lambda folder, out, recursive: calls.append((folder, out, recursive)) or 0)
+    monkeypatch.setattr(cli, "run", lambda folder, out, recursive, **kw: calls.append((folder, out, recursive)) or 0)
     assert cli.main([]) == 0
     assert calls == [(tmp_path / "input", tmp_path / "out", True)]
     calls.clear()
@@ -281,3 +351,124 @@ def test_real_engines_read_an_image_folder(tmp_path):
     doc = json.loads((tmp_path / "out" / "a.png" / "a.png.json").read_text())
     assert validate(doc) == [] and doc["pages"][0]["regions"][0]["text"] == " ".join(words)
     assert load_config().consensus.primary in json.dumps(doc["engine_versions"])
+
+
+def _mail_engine():
+    class MailEngine(FakeEngine):
+        def read(self, img):
+            return [OcrWord("mail", (10.0, 20.0, 50.0, 40.0), 0.99, [0.99] * 4, "accepted", "agree", {}),
+                    OcrWord("jan@firma.pl", (60.0, 20.0, 170.0, 40.0), 0.99, [0.99] * 12, "accepted", "agree", {})]
+    return MailEngine()
+
+
+def test_native_text_all_adds_the_pdf_text_outside_the_regions_and_anonymises_it(tmp_path, monkeypatch):
+    import ocr.anonymize as anon
+    from ocr.runconfig import RunOptions
+
+    monkeypatch.setattr(anon, "_pipeline", lambda model: None)
+    src = _folder(tmp_path)
+    c = canvas.Canvas(str(src / "letter.pdf"), pagesize=A4)
+    c.drawString(72, A4[1] - 72, "Dear Sir, write to anna@firma.pl")
+    c.drawImage(str(tmp_path / "embedded.png"), 100, A4[1] - 400, 300, 120)
+    c.showPage()
+    c.drawString(72, A4[1] - 72, "Second page only text")
+    c.showPage()
+    c.save()
+    out = tmp_path / "out"
+    assert run(src, out, engine=FakeEngine(), opts=RunOptions(files=("letter.pdf",), native_text="all"),
+               log=open("/dev/null", "w")) == 0
+    text = (out / "letter.pdf" / "text.txt").read_text()
+    assert text.startswith("=== letter.pdf | page 1 | native text ===\nDear Sir, write to anna@firma.pl\n")
+    assert "=== letter.pdf | page 1 | p1r1 embedded_image | 1 to review ===" in text
+    assert "=== letter.pdf | page 2 | native text ===\nSecond page only text\n" in text
+    assert "write to [EMAIL]" in (out / "letter.pdf" / "text_anonymized.txt").read_text()
+    doc = json.loads((out / "letter.pdf" / "letter.pdf.json").read_text())
+    assert validate(doc) == [] and doc["pages"][1]["native_lines"][0][0]["text"] == "Second"
+    # default: only the regions
+    assert run(src, out, engine=FakeEngine(), opts=RunOptions(files=("letter.pdf",)), log=open("/dev/null", "w")) == 0
+    assert "native text" not in (out / "letter.pdf" / "text.txt").read_text()
+
+
+def test_pages_limit_the_pdf_pages_read(tmp_path):
+    from ocr.runconfig import RunOptions, parse_pages
+
+    src = tmp_path / "in"
+    src.mkdir()
+    Image.new("RGB", (600, 240), "white").save(tmp_path / "embedded.png")
+    c = canvas.Canvas(str(src / "doc.pdf"), pagesize=A4)
+    for _ in range(3):
+        c.drawImage(str(tmp_path / "embedded.png"), 100, 300, 300, 120)
+        c.showPage()
+    c.save()
+    out = tmp_path / "out"
+    run(src, out, engine=FakeEngine(), opts=RunOptions(mode="ocr", pages=parse_pages("2-")))
+    doc = json.loads((out / "doc.pdf" / "doc.pdf.json").read_text())
+    assert [p["page"] for p in doc["pages"]] == [2, 3]
+    assert sorted(p.name for p in (out / "doc.pdf" / "boxes").iterdir()) == ["p2.png", "p3.png"]
+
+
+def test_mark_uncertain_marks_words_to_review_in_the_text(tmp_path):
+    from ocr.runconfig import RunOptions
+
+    src, out = _folder(tmp_path), tmp_path / "out"
+    run(src, out, engine=FakeEngine(), opts=RunOptions(mode="ocr", files=("shot.png",), mark_uncertain=True))
+    assert (out / "shot.png" / "text.txt").read_text() == "=== shot.png | 1 to review ===\nAzure \u27e610.0.0.1\u27e7\n\n"
+    doc = json.loads((out / "shot.png" / "shot.png.json").read_text())
+    assert doc["pages"][0]["regions"][0]["text"] == "Azure 10.0.0.1"  # the json keeps the plain text
+
+
+def test_skip_unchanged_keeps_results_of_files_read_before(tmp_path, capsys):
+    from ocr.runconfig import RunOptions
+
+    src, out = _folder(tmp_path), tmp_path / "out"
+    opts = RunOptions(mode="ocr", skip_unchanged=True)
+    assert run(src, out, engine=FakeEngine(), opts=opts) == 0
+    capsys.readouterr()
+    (out / "shot.png" / "mine.txt").write_text("stays while shot.png is unchanged")
+    Image.new("RGB", (300, 120), "gray").save(src / "sub" / "deep.jpg")  # changed content
+    assert run(src, out, engine=FakeEngine(), opts=opts) == 0
+    err = capsys.readouterr().err
+    assert "shot.png: unchanged, results kept" in err and "doc.pdf: unchanged, results kept" in err
+    assert "sub/deep.jpg: 1 pages" in err and (out / "shot.png" / "mine.txt").exists()
+    # other options: everything read again
+    assert run(src, out, engine=FakeEngine(), opts=dataclasses.replace(opts, mark_uncertain=True)) == 0
+    assert "unchanged" not in capsys.readouterr().err and not (out / "shot.png" / "mine.txt").exists()
+
+
+def test_redact_with_anonymized_erases_the_anonymised_words_and_writes_the_labels(tmp_path, monkeypatch):
+    import ocr.anonymize as anon
+    from ocr.runconfig import RunOptions
+
+    monkeypatch.setattr(anon, "_pipeline", lambda model: None)
+    src = tmp_path / "in"
+    src.mkdir()
+    img = Image.new("RGB", (300, 120), "white")
+    ImageDraw = __import__("PIL.ImageDraw", fromlist=["Draw"])
+    d = ImageDraw.Draw(img)
+    d.rectangle((12, 24, 48, 36), fill=(0, 0, 200))    # "mail": stays
+    d.rectangle((62, 24, 168, 36), fill=(0, 0, 200))   # the e-mail: erased
+    img.save(src / "shot.png")
+    out = tmp_path / "out"
+    opts = RunOptions(mode="ocr+anonymize", redact_with="anonymized")
+    assert run(src, out, engine=_mail_engine(), opts=opts, log=open("/dev/null", "w")) == 0
+    assert (out / "shot.png" / "text_anonymized.txt").read_text() == "=== shot.png ===\nmail [EMAIL]\n\n"
+    a = np.asarray(Image.open(out / "shot.png" / "redacted" / "shot.png").convert("RGB")).astype(int)
+    assert (a[24:37, 12:49] == (0, 0, 200)).all()           # "mail" untouched
+    email = a[18:42, 58:172]
+    assert ((email == (0, 0, 200)).all(axis=2)).mean() < 0.3  # the e-mail's ink mostly gone ...
+    assert ((email[..., 2] > 150) & (email[..., 0] < 60)).any()  # ... and "[EMAIL]" written in its colour
+    # mode anonymize redoes it from the json, without OCR
+    (out / "shot.png" / "redacted" / "shot.png").unlink()
+    assert run(src, out, engine=_mail_engine(), opts=dataclasses.replace(opts, mode="anonymize"),
+               log=open("/dev/null", "w")) == 0
+    assert (out / "shot.png" / "redacted" / "shot.png").exists()
+
+
+def test_word_spans_map_anonymised_terms_to_words(monkeypatch):
+    import ocr.anonymize as anon
+    from ocr.config import AnonymizeConfig
+
+    monkeypatch.setattr(anon, "_pipeline", lambda model: None)
+    cfg = AnonymizeConfig(target_companies=("Acme Corp",))
+    lines = [["write", "to", "jan@firma.pl,"], ["Acme", "Corp", "team"]]
+    assert sorted(anon.word_spans(lines, cfg)) == [("[BIZ_ENTITY]", [(1, 0), (1, 1)]), ("[EMAIL]", [(0, 2)])]

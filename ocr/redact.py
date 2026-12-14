@@ -165,6 +165,25 @@ def redact(image: Image.Image, words: list[tuple[Box, str | None]], cfg: RedactC
     return out
 
 
+def redact_spans(image: Image.Image, spans: list[tuple[str, list[list[Box]]]], cfg: RedactConfig | None = None
+                 ) -> Image.Image:
+    """Erase the words of every span and write its label once, over the joined boxes of the
+    span's first line (a span: label, then its word boxes line by line - a name broken over
+    two lines is erased on both and labelled on the first)."""
+    cfg = cfg or RedactConfig()
+    boxes = [b for _, rows in spans for row in rows for b in row]
+    out, info = erase(image, boxes, cfg)
+    k = 0
+    for label, rows in spans:
+        first = info[k] if rows and rows[0] else None
+        k += sum(len(r) for r in rows)
+        if label and first is not None:
+            row = rows[0]
+            joined = (min(b[0] for b in row), min(b[1] for b in row), max(b[2] for b in row), max(b[3] for b in row))
+            write(out, joined, label, tuple(cfg.text_colour) if cfg.text_colour else first["colour"])
+    return out
+
+
 def preview(image: Image.Image, words: list[tuple[Box, str]], cfg: RedactConfig | None = None) -> Image.Image:
     """For testing the redaction path: every word box (widened by margin_px) filled with
     ``preview_fill`` and the text read written into it unchanged in ``preview_text``."""
